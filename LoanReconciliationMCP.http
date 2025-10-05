@@ -1,0 +1,6 @@
+@LoanReconciliationMCP_HostAddress = http://localhost:5163
+
+GET {{LoanReconciliationMCP_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
