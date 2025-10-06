@@ -302,8 +302,23 @@ public class McpToolExecutor : IMcpToolExecutor
 
     private async Task<McpToolResponse> ExecuteReconcileLoansAsync(Dictionary<string, object>? args)
     {
-        var includeReconciled = args?.GetValueOrDefault("includeReconciled") != null
-            && Convert.ToBoolean(args["includeReconciled"]);
+        bool includeReconciled = false;
+        if (args?.GetValueOrDefault("includeReconciled") is object val)
+        {
+            if (val is bool b)
+            {
+                includeReconciled = b;
+            }
+            else if (val is System.Text.Json.JsonElement je &&
+                     (je.ValueKind == System.Text.Json.JsonValueKind.True || je.ValueKind == System.Text.Json.JsonValueKind.False))
+            {
+                includeReconciled = je.GetBoolean();
+            }
+            else if (val is string s && bool.TryParse(s, out var parsed))
+            {
+                includeReconciled = parsed;
+            }
+        }
 
         var loans = await _excelService.LoadLoansAsync();
         var results = includeReconciled

@@ -149,7 +149,7 @@ public class McpController : ControllerBase
         {
             var loans = await _excelService.LoadLoansAsync();
 
-            var resourceData = request.Uri switch
+            object resourceData = request.Uri switch
             {
                 "loan://dataset/all" => new { loans, count = loans.Count },
                 "loan://dataset/mismatches" => new

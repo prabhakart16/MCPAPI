@@ -29,46 +29,19 @@ public class QueryService : IQueryService
             QueryInterpretation = DetermineQueryIntent(normalizedQuery)
         };
 
-        // Pattern matching for common queries
-        if (IsReconciliationQuery(normalizedQuery))
-        {
-            result.Records = loans.Where(l => l.HasMismatch).ToList();
-            result.Aggregations = new Dictionary<string, object>
-            {
-                ["TotalMismatches"] = result.Records.Count,
-                ["TotalDifference"] = result.Records.Sum(l => Math.Abs(l.DifferenceAmount)),
-                ["AverageDifference"] = result.Records.Any() ? result.Records.Average(l => Math.Abs(l.DifferenceAmount)) : 0
-            };
-        }
-        else if (IsDifferenceGreaterThanQuery(normalizedQuery, out decimal threshold))
+        _logger.LogInformation("Processing query: '{Query}' | Normalized: '{Normalized}'", query, normalizedQuery);
+
+        // Pattern matching for common queries (order matters - most specific first)
+        if (IsDifferenceGreaterThanQuery(normalizedQuery, out decimal threshold))
         {
             result.Records = loans.Where(l => Math.Abs(l.DifferenceAmount) > threshold).ToList();
             result.Aggregations = new Dictionary<string, object>
             {
                 ["Threshold"] = threshold,
-                ["MatchingRecords"] = result.Records.Count
+                ["MatchingRecords"] = result.Records.Count,
+                ["TotalDifference"] = result.Records.Sum(l => Math.Abs(l.DifferenceAmount)),
+                ["AverageDifference"] = result.Records.Any() ? result.Records.Average(l => Math.Abs(l.DifferenceAmount)) : 0
             };
-        }
-        else if (IsUnreconciledQuery(normalizedQuery))
-        {
-            result.Records = loans.Where(l =>
-                l.ReconciledStatus.Equals("unreconciled", StringComparison.OrdinalIgnoreCase) ||
-                l.ReconciledStatus.Equals("pending", StringComparison.OrdinalIgnoreCase)).ToList();
-        }
-        else if (IsReconciledQuery(normalizedQuery))
-        {
-            result.Records = loans.Where(l =>
-                l.ReconciledStatus.Equals("reconciled", StringComparison.OrdinalIgnoreCase)).ToList();
-        }
-        else if (IsLoanIDQuery(normalizedQuery, out string? loanId))
-        {
-            result.Records = loans.Where(l =>
-                l.LoanID.Contains(loanId!, StringComparison.OrdinalIgnoreCase)).ToList();
-        }
-        else if (IsBorrowerQuery(normalizedQuery, out string? borrowerName))
-        {
-            result.Records = loans.Where(l =>
-                l.BorrowerName.Contains(borrowerName!, StringComparison.OrdinalIgnoreCase)).ToList();
         }
         else if (IsAmountRangeQuery(normalizedQuery, out decimal minAmount, out decimal maxAmount))
         {
@@ -82,6 +55,37 @@ public class QueryService : IQueryService
                 .Take(topCount)
                 .ToList();
         }
+        else if (IsLoanIDQuery(normalizedQuery, out string? loanId))
+        {
+            result.Records = loans.Where(l =>
+                l.LoanID.Contains(loanId!, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        else if (IsBorrowerQuery(normalizedQuery, out string? borrowerName))
+        {
+            result.Records = loans.Where(l =>
+                l.BorrowerName.Contains(borrowerName!, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        else if (IsReconciliationQuery(normalizedQuery))
+        {
+            result.Records = loans.Where(l => l.HasMismatch).ToList();
+            result.Aggregations = new Dictionary<string, object>
+            {
+                ["TotalMismatches"] = result.Records.Count,
+                ["TotalDifference"] = result.Records.Sum(l => Math.Abs(l.DifferenceAmount)),
+                ["AverageDifference"] = result.Records.Any() ? result.Records.Average(l => Math.Abs(l.DifferenceAmount)) : 0
+            };
+        }
+        else if (IsUnreconciledQuery(normalizedQuery))
+        {
+            result.Records = loans.Where(l =>
+                l.ReconciledStatus.Equals("unreconciled", StringComparison.OrdinalIgnoreCase) ||
+                l.ReconciledStatus.Equals("pending", StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        else if (IsReconciledQuery(normalizedQuery))
+        {
+            result.Records = loans.Where(l =>
+                l.ReconciledStatus.Equals("reconciled", StringComparison.OrdinalIgnoreCase)).ToList();
+        }
         else
         {
             // Default: return all records
@@ -89,16 +93,20 @@ public class QueryService : IQueryService
             result.QueryInterpretation = "Returning all loan records (no specific filter applied)";
         }
 
-        _logger.LogInformation("Processed query: {Query}, returned {Count} records", query, result.Records.Count);
+        _logger.LogInformation("Query result: {Count} records found for threshold/filter", result.Records.Count);
         return result;
     }
 
     private string DetermineQueryIntent(string query)
     {
+        if (IsDifferenceGreaterThanQuery(query, out decimal threshold))
+            return $"Finding loans with difference greater than {threshold:N2}";
+        if (IsAmountRangeQuery(query, out decimal min, out decimal max))
+            return $"Finding loans with amounts between {min:N2} and {max:N2}";
+        if (IsTopQuery(query, out int count))
+            return $"Finding top {count} loans by difference amount";
         if (IsReconciliationQuery(query))
             return "Finding loans with mismatches between Servicer and FNMA amounts";
-        if (IsDifferenceGreaterThanQuery(query, out decimal threshold))
-            return $"Finding loans with difference greater than {threshold}";
         if (IsUnreconciledQuery(query))
             return "Finding unreconciled loans";
         if (IsReconciledQuery(query))
@@ -107,10 +115,6 @@ public class QueryService : IQueryService
             return "Searching by Loan ID";
         if (IsBorrowerQuery(query, out _))
             return "Searching by Borrower Name";
-        if (IsAmountRangeQuery(query, out decimal min, out decimal max))
-            return $"Finding loans with amounts between {min} and {max}";
-        if (IsTopQuery(query, out int count))
-            return $"Finding top {count} loans by difference amount";
 
         return "General query - returning all records";
     }
@@ -124,12 +128,28 @@ public class QueryService : IQueryService
     private bool IsDifferenceGreaterThanQuery(string query, out decimal threshold)
     {
         threshold = 0;
-        var match = Regex.Match(query, @"difference[^\d]*>\s*(\d+(?:\.\d+)?)|>\s*(\d+(?:\.\d+)?)");
-        if (match.Success)
-        {
-            var value = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
-            return decimal.TryParse(value, out threshold);
-        }
+
+        // Try multiple patterns to capture threshold values
+        // Pattern 1: "difference(s) greater than 15000"
+        var match = Regex.Match(query, @"difference[s]?\s+(?:greater|more|higher)\s+than\s+(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase);
+        if (match.Success && decimal.TryParse(match.Groups[1].Value, out threshold))
+            return true;
+
+        // Pattern 2: "difference > 15000"
+        match = Regex.Match(query, @"difference[s]?\s*>\s*(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase);
+        if (match.Success && decimal.TryParse(match.Groups[1].Value, out threshold))
+            return true;
+
+        // Pattern 3: "> 15000" or "greater than 15000" (without "difference" keyword)
+        match = Regex.Match(query, @"(?:greater|more|higher)\s+than\s+(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase);
+        if (match.Success && decimal.TryParse(match.Groups[1].Value, out threshold))
+            return true;
+
+        // Pattern 4: Just "> 15000"
+        match = Regex.Match(query, @">\s*(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase);
+        if (match.Success && decimal.TryParse(match.Groups[1].Value, out threshold))
+            return true;
+
         return false;
     }
 
